@@ -56,11 +56,9 @@ jobs:
         run: dotnet build VoiceChannelGrabber.sln --configuration Release --no-restore
 
       - name: Publish
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: dotnet publish VoiceChannelGrabber.csproj --configuration Release --runtime ${{ matrix.rid }} --self-contained true -p:PublishProfile=FolderProfile -p:RuntimeIdentifier=${{ matrix.rid }} -p:PublishDir=publish/${{ matrix.rid }}/
 
       - name: Validate and stage executable only
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         shell: pwsh
         run: |
           $publishDir = "publish/${{ matrix.rid }}"
@@ -83,7 +81,6 @@ jobs:
           Copy-Item -Path $executablePath -Destination (Join-Path $payloadDir $executableName) -Force
 
       - name: Upload publish output
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         uses: actions/upload-artifact@v4
         with:
           name: publish-${{ matrix.rid }}
