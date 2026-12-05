@@ -33,10 +33,10 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Dec.DiscordIPC" Version="1.2.2" />
-    <PackageReference Include="obs-websocket-dotnet" Version="5.0.0.3" />
-    <PackageReference Include="Serilog.Sinks.Console" Version="6.0.0" />
-    <PackageReference Include="Serilog.Sinks.File" Version="6.0.0" />
+    <PackageReference Include="Dec.DiscordIPC" Version="1.2.3" />
+    <PackageReference Include="obs-websocket-dotnet" Version="5.7.0" />
+    <PackageReference Include="Serilog.Sinks.Console" Version="6.1.2" />
+    <PackageReference Include="Serilog.Sinks.File" Version="8.0.0" />
     <PackageReference Include="System.Configuration.ConfigurationManager" Version="9.0.0" />
     <TrimmerRootAssembly Include="DiscordIPC" />
     <TrimmerRootAssembly Include="Newtonsoft.Json" />

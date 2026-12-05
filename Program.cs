@@ -41,6 +41,12 @@ namespace VoiceChannelGrabber
 
         private static Timer heartbeatTimer;
 
+        private static string currentChannelId { get; set; }
+
+        private static bool isWaitingForDiscord { get; set; }
+
+        private static readonly SemaphoreSlim reconnectSemaphore = new SemaphoreSlim(1, 1);
+
         static int Main()
         {
             baseDir = Path.GetDirectoryName(Process.GetCurrentProcess().MainModule.FileName);
@@ -181,7 +187,7 @@ namespace VoiceChannelGrabber
                 //    Log.Logger.Warning("Unable to connect to OBS. Please double-check password!");
                 //}
             });
-            heartbeatTimer = new Timer(x => RunHeartbeatTask(progress), null, 0, 5000);
+            heartbeatTimer = new Timer(x => RunHeartbeatTask(progress), null, 0, 1000);
 
             // Instantiate OBS Websocket
             Log.Logger.Information("Waiting for OBS websocket connection...");
@@ -199,6 +205,7 @@ namespace VoiceChannelGrabber
             await Task.Delay(-1);
 
             // Dispose
+            heartbeatTimer.Dispose();
             client.Dispose();
         }
 
@@ -240,13 +247,14 @@ namespace VoiceChannelGrabber
         {
             var guild = data.guild_id;
             var channel = data.channel_id;
+            currentChannelId = channel;
             Log.Logger.Information("Voice channel change detected...");
             UpdateStreamkitDiscordOverlay(guild, channel);
         }
 
         private static void UpdateStreamkitDiscordOverlay(string guildId, string channelId)
         {
-            if (!obs.IsConnected) return;
+            if (obs == null || !obs.IsConnected) return;
 
             var effectiveGuildId = string.IsNullOrEmpty(guildId) ? channelId : guildId;
             var streamkitUri = new UriBuilder($"https://streamkit.discord.com/overlay/voice/{effectiveGuildId}/{channelId}?icon=true&online=true&logo=white&text_color=%23ffffff&text_size=14&text_outline_color=%23000000&text_outline_size=0&text_shadow_color=%23000000&text_shadow_size=0&bg_color=%231e2124&bg_opacity=0.95&bg_shadow_color=%23000000&bg_shadow_size=0&invite_code=&limit_speaking=true&small_avatars=true&hide_names=false&fade_chat=0");
@@ -295,41 +303,76 @@ namespace VoiceChannelGrabber
         {
             // Check if user is already in VoiceChannel and set browser source accordingly
             GetSelectedVoiceChannel.Data response = await client.SendCommandAsync(new GetSelectedVoiceChannel.Args() { });
-            if (response != null) UpdateStreamkitDiscordOverlay(response.guild_id, response.id);
+            if (response != null)
+            {
+                currentChannelId = response.id;
+                UpdateStreamkitDiscordOverlay(response.guild_id, response.id);
+            }
+            else if (!string.IsNullOrEmpty(currentChannelId))
+            {
+                currentChannelId = null;
+                UpdateStreamkitDiscordOverlay(null, null);
+            }
         }
 
         private static async void RunHeartbeatTask(IProgress<Exception> progress)
         {
+            if (!IsDiscordAvailable) return;
             try
             {
-                if (IsDiscordAvailable) await client.SendCommandAsync(new GetSelectedVoiceChannel.Args() { });
+                GetSelectedVoiceChannel.Data response = await client.SendCommandAsync(new GetSelectedVoiceChannel.Args() { });
+                string polledChannelId = response?.id;
+
+                if (!string.Equals(currentChannelId, polledChannelId, StringComparison.Ordinal))
+                {
+                    if (response == null)
+                        UpdateStreamkitDiscordOverlay(null, null);
+                    else
+                    {
+                        if (currentChannelId != null)
+                            Log.Logger.Information("You have been moved...");
+                        UpdateStreamkitDiscordOverlay(response.guild_id, response.id);
+                    }
+                    currentChannelId = polledChannelId;
+                }
             }
             catch (Exception ex)
             {
                 IsDiscordAvailable = false;
                 Log.Logger.Warning($"IPC connection lost: {ex.Message} Waiting for Discord Client...");
-
-                // Unsubscribe from event handler
-                client.OnVoiceChannelSelect -= voiceChannelHandler;
-
-                await WaitForDiscordClient();
                 try
                 {
-                    await client.SendCommandAsync(new Authenticate.Args()
-                    {
-                        access_token = AccessToken
-                    });
+                    await ReconnectDiscordClientAsync();
                 }
-                catch (Dec.DiscordIPC.ErrorResponseException erex)
+                catch (Exception reconnectEx)
                 {
-                    Log.Logger.Fatal(erex.Message);
-                    Log.Logger.Information("Aw snap! We need to restart this thing and authorize in Discord.");
-                    System.Environment.Exit(-1);
+                    Log.Logger.Error($"Discord reconnect failed: {reconnectEx.Message}");
                 }
+            }
+        }
+
+        private static async Task ReconnectDiscordClientAsync()
+        {
+            await reconnectSemaphore.WaitAsync();
+            try
+            {
+                if (IsDiscordAvailable) return;
+
+                try { client.OnVoiceChannelSelect -= voiceChannelHandler; } catch { }
+                try { client.Dispose(); } catch { }
+
+                client = new DiscordIPC(clientID);
+                await WaitForDiscordClient();
+
+                await Authenticate();
 
                 client.OnVoiceChannelSelect += voiceChannelHandler;
                 await client.SubscribeAsync(new VoiceChannelSelect.Args());
                 await UpdateStreamkitDiscordOverlayTrigger();
+            }
+            finally
+            {
+                reconnectSemaphore.Release();
             }
         }
 
@@ -357,22 +400,42 @@ namespace VoiceChannelGrabber
 
         private static async Task WaitForDiscordClient()
         {
-            while (!IsDiscordAvailable)
+            if (isWaitingForDiscord)
             {
-                try
+                while (isWaitingForDiscord) await Task.Delay(200);
+                return;
+            }
+
+            isWaitingForDiscord = true;
+            try
+            {
+                IsDiscordAvailable = false;
+
+                while (true)
                 {
-                    EnsureDiscordIpcSymlink();
-                    await client.InitAsync();
-                    IsDiscordAvailable = true;
-                    Log.Logger.Information("Connected to local Discord client.");
-                    //The pipe needs time... :-D
-                    Thread.Sleep(750);
+                    try
+                    {
+                        EnsureDiscordIpcSymlink();
+                        await client.InitAsync();
+                        //The pipe needs time... :-D
+                        await Task.Delay(750);
+                        IsDiscordAvailable = true;
+                        Log.Logger.Information("Connected to local Discord client.");
+                        return;
+                    }
+                    catch (System.Exception ex)
+                    {
+                        IsDiscordAvailable = false;
+                        Log.Logger.Debug($"{ex.Message} Waiting for Discord client...");
+                        try { client.Dispose(); } catch { }
+                        client = new DiscordIPC(clientID);
+                        await Task.Delay(1000);
+                    }
                 }
-                catch (System.Exception)
-                {
-                    Log.Logger.Debug("Waiting for Discord client...");
-                    Thread.Sleep(5000);
-                }
+            }
+            finally
+            {
+                isWaitingForDiscord = false;
             }
         }
 
