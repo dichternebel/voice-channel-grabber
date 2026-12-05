@@ -1,6 +1,7 @@
 name: .NET Matrix Build
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - main
