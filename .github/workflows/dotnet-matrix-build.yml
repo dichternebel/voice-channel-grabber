@@ -44,6 +44,33 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Generate App.config from secrets
+        shell: pwsh
+        env:
+          VCG_CLIENT_ID: ${{ secrets.VCG_CLIENT_ID }}
+          VCG_CLIENT_SECRET: ${{ secrets.VCG_CLIENT_SECRET }}
+        run: |
+          Copy-Item -Path "App.config.example" -Destination "App.config" -Force
+
+          [xml]$config = Get-Content "App.config"
+          $clientIdNode = $config.configuration.appSettings.add | Where-Object { $_.key -eq "ClientID" }
+          $clientSecretNode = $config.configuration.appSettings.add | Where-Object { $_.key -eq "ClientSecret" }
+
+          if ($null -eq $clientIdNode -or $null -eq $clientSecretNode) {
+            Write-Error "App.config.example is missing ClientID or ClientSecret keys."
+            exit 1
+          }
+
+          if (-not [string]::IsNullOrWhiteSpace($env:VCG_CLIENT_ID)) {
+            $clientIdNode.value = $env:VCG_CLIENT_ID
+          }
+
+          if (-not [string]::IsNullOrWhiteSpace($env:VCG_CLIENT_SECRET)) {
+            $clientSecretNode.value = $env:VCG_CLIENT_SECRET
+          }
+
+          $config.Save("App.config")
+
       - name: Setup .NET 8
         uses: actions/setup-dotnet@v4
         with:
