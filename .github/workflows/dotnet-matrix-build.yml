@@ -4,7 +4,24 @@ on:
   push:
     branches:
       - main
+    paths:
+      - '**/*.cs'
+      - '**/*.csproj'
+      - '**/*.sln'
+      - 'App.config'
+      - 'App.config.example'
+      - 'Properties/**'
   pull_request:
+    paths:
+      - '**/*.cs'
+      - '**/*.csproj'
+      - '**/*.sln'
+      - 'App.config'
+      - 'App.config.example'
+      - 'Properties/**'
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -14,10 +31,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - windows-latest
-          - ubuntu-latest
-          - macos-latest
+        include:
+          - os: windows-latest
+            rid: win-x64
+          - os: ubuntu-latest
+            rid: linux-x64
+          - os: macos-latest
+            rid: osx-x64
 
     steps:
       - name: Checkout
@@ -33,3 +53,79 @@ jobs:
 
       - name: Build
         run: dotnet build VoiceChannelGrabber.sln --configuration Release --no-restore
+
+      - name: Publish
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: dotnet publish VoiceChannelGrabber.csproj --configuration Release --runtime ${{ matrix.rid }} --output publish/${{ matrix.rid }}
+
+      - name: Upload publish output
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: publish-${{ matrix.rid }}
+          path: publish/${{ matrix.rid }}/
+
+  release:
+    name: Create GitHub release
+    needs: build
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    environment:
+      name: production-release
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Determine next version
+        id: version
+        shell: bash
+        run: |
+          git fetch --tags --force
+          latest_tag=$(git tag -l 'v*' --sort=-v:refname | head -n1)
+
+          if [[ -z "$latest_tag" ]]; then
+            next_tag="v1.0.0"
+          elif [[ "$latest_tag" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            major="${BASH_REMATCH[1]}"
+            minor="${BASH_REMATCH[2]}"
+            patch="${BASH_REMATCH[3]}"
+            next_tag="v${major}.${minor}.$((patch + 1))"
+          else
+            echo "Latest tag '$latest_tag' does not match v<major>.<minor>.<patch>."
+            exit 1
+          fi
+
+          echo "tag=$next_tag" >> "$GITHUB_OUTPUT"
+
+      - name: Download build outputs
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+
+      - name: Package assets
+        shell: bash
+        run: |
+          version_no_prefix="${{ steps.version.outputs.tag }}"
+          version_no_prefix="${version_no_prefix#v}"
+
+          for dir in release-assets/*; do
+            name=$(basename "$dir")
+            rid="${name#publish-}"
+            asset_name="VoiceChannelGrabber-v.${version_no_prefix}-${rid}.zip"
+            (cd "$dir" && zip -r "../../${asset_name}" .)
+          done
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: Release ${{ steps.version.outputs.tag }}
+          body: |
+            Automated release from main branch matrix publish.
+            Includes packaged builds for Windows, Linux, and macOS.
+          generate_release_notes: true
+          files: |
+            VoiceChannelGrabber-v.*-*.zip
