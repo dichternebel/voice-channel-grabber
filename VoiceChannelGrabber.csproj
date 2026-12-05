@@ -21,6 +21,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Include=".github\workflows\dotnet-matrix-build.yml" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Dec.DiscordIPC" Version="1.2.2" />
     <PackageReference Include="obs-websocket-dotnet" Version="5.0.0.3" />
     <PackageReference Include="Serilog.Sinks.Console" Version="6.0.0" />
